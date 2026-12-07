@@ -39,7 +39,9 @@ class Config:
     taxa_fundo: int = 44100                    # separation models work at 44.1 kHz stereo
     bloco_separacao_seg: float = 2.0           # background delay ~ block + overlap + processing
     sobreposicao_separacao_seg: float = 0.5    # crossfade between separated blocks
-    threads_separacao: int = 4
+    # UVR costs a fixed ~1.9 s per window on 4 threads (too close to the 2 s block),
+    # ~1.25 s on 8 threads
+    threads_separacao: int = field(default_factory=lambda: min(8, os.cpu_count() or 4))
 
     # ---------------- Reconhecimento de fala (Whisper) ----------------
     usar_gpu: bool = True                      # False = simula um PC sem NVIDIA
