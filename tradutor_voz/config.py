@@ -32,6 +32,15 @@ class Config:
     velocidade_edge: str = "+15%"
     velocidade_edge_atrasado: str = "+45%"
 
+    # ---------------- Background remix ----------------
+    remixar_fundo: bool = False                # PC audio only; video must play on another device (e.g. Line 1)
+    modelo_separacao: str = "uvr"              # "uvr" (UVR-MDX, quality) | "spleeter" (fast)
+    volume_fundo: float = 0.8                  # background volume, 0..1 (applies live)
+    taxa_fundo: int = 44100                    # separation models work at 44.1 kHz stereo
+    bloco_separacao_seg: float = 2.0           # background delay ~ block + overlap + processing
+    sobreposicao_separacao_seg: float = 0.5    # crossfade between separated blocks
+    threads_separacao: int = 4
+
     # ---------------- Reconhecimento de fala (Whisper) ----------------
     usar_gpu: bool = True                      # False = simula um PC sem NVIDIA
     modelo_whisper: str = "auto"               # "auto" usa as duas linhas abaixo
