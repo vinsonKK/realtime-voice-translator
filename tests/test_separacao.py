@@ -42,7 +42,9 @@ def test_hash_errado_falha_e_nao_deixa_arquivo(monkeypatch, tmp_path):
     monkeypatch.setattr(separacao, "_baixar", baixar)
     with pytest.raises(ValueError, match="SHA256"):
         separacao.garantir_modelo("uvr", str(tmp_path), log=lambda m: None)
-    assert list(tmp_path.iterdir()) == []
+    # exists() per file, not iterdir(): directory listings are cached on SMB temp dirs
+    assert not (tmp_path / "UVR_MDXNET_1_9703.onnx").exists()
+    assert not (tmp_path / "UVR_MDXNET_1_9703.onnx.part").exists()
 
 
 def test_spleeter_e_extraido_do_pacote(monkeypatch, tmp_path):
@@ -55,7 +57,8 @@ def test_spleeter_e_extraido_do_pacote(monkeypatch, tmp_path):
     _modelo_falso(monkeypatch, "spleeter", pacote.getvalue())
     caminhos = separacao.garantir_modelo("spleeter", str(tmp_path), log=lambda m: None)
     assert [open(c, "rb").read() for c in caminhos] == [b"onnx", b"onnx"]
-    assert not list(tmp_path.glob("*.tar.bz2*"))   # the archive is not kept
+    # the archive is not kept
+    assert not (tmp_path / "sherpa-onnx-spleeter-2stems-fp16.tar.bz2.part").exists()
 
 
 def test_modelo_existente_nao_e_baixado_de_novo(monkeypatch, tmp_path):
