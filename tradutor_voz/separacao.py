@@ -1,4 +1,4 @@
-"""Background/voice separation with sherpa-onnx (Spleeter or UVR-MDX) on the CPU.
+"""Background/voice separation with sherpa-onnx (Spleeter 2-stems) on the CPU.
 
 The model runs in its own worker process (`python -m tradutor_voz.separacao`)
 for the same reason as ZipVoice: sherpa-onnx ships its own onnxruntime.dll,
@@ -25,23 +25,14 @@ PASTA_SEPARACAO = os.path.join(
     os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "tradutor_voz", "separacao")
 URL_MODELOS = "https://github.com/k2-fsa/sherpa-onnx/releases/download/source-separation-models/"
 
-# indice_fundo: which output stem is the background. Verified by correlating
-# both models' stems on the same clip; UVR "Inst_*" models use the opposite order.
-MODELOS = {
-    "uvr": {
-        "arquivo": "UVR_MDXNET_1_9703.onnx",
-        "sha256": "1edd6f6891afd845cdc5b325d008075007ccffa6965861ae88411396d60fcc03",
-        "onnx": ("UVR_MDXNET_1_9703.onnx",),
-        "indice_fundo": 1,
-    },
-    "spleeter": {
-        "arquivo": "sherpa-onnx-spleeter-2stems-fp16.tar.bz2",
-        "sha256": "d54561979bd2e08a51e7dbd99ac36bb47564e089eefd403636dbca93e811bba2",
-        "onnx": ("sherpa-onnx-spleeter-2stems-fp16/vocals.fp16.onnx",
-                 "sherpa-onnx-spleeter-2stems-fp16/accompaniment.fp16.onnx"),
-        "indice_fundo": 1,
-    },
-}
+# Spleeter 2-stems fp16: ~0.4 s per 2.5 s window on 4 CPU threads. UVR-MDX was
+# dropped: ~1.3 s per window on 8 threads (4 s background delay) for a quality
+# gain not worth the CPU, and it does not fit in the remaining VRAM (~1.1 GB).
+ARQUIVO_MODELO = "sherpa-onnx-spleeter-2stems-fp16.tar.bz2"
+SHA256_MODELO = "d54561979bd2e08a51e7dbd99ac36bb47564e089eefd403636dbca93e811bba2"
+ARQUIVOS_ONNX = ("sherpa-onnx-spleeter-2stems-fp16/vocals.fp16.onnx",
+                 "sherpa-onnx-spleeter-2stems-fp16/accompaniment.fp16.onnx")
+INDICE_FUNDO = 1   # stems come out as [vocals, accompaniment]
 
 
 def _baixar(url: str, destino: str):
@@ -61,26 +52,22 @@ def _sha256(caminho: str) -> str:
     return soma.hexdigest()
 
 
-def garantir_modelo(nome: str, pasta: str = PASTA_SEPARACAO, log=print) -> list:
-    """Paths of the model's .onnx files, downloading and checking them on first use."""
-    modelo = MODELOS[nome]
-    caminhos = [os.path.join(pasta, parte) for parte in modelo["onnx"]]
+def garantir_modelo(pasta: str = PASTA_SEPARACAO, log=print) -> list:
+    """Paths of the .onnx files, downloading and checking them on first use."""
+    caminhos = [os.path.join(pasta, parte) for parte in ARQUIVOS_ONNX]
     if all(os.path.exists(c) for c in caminhos):
         return caminhos
 
     os.makedirs(pasta, exist_ok=True)
-    baixado = os.path.join(pasta, modelo["arquivo"] + ".part")
-    log(f"Downloading separation model {modelo['arquivo']}...")
+    baixado = os.path.join(pasta, ARQUIVO_MODELO + ".part")
+    log(f"Downloading separation model {ARQUIVO_MODELO}...")
     try:
-        _baixar(URL_MODELOS + modelo["arquivo"], baixado)
+        _baixar(URL_MODELOS + ARQUIVO_MODELO, baixado)
         obtido = _sha256(baixado)
-        if obtido != modelo["sha256"]:
-            raise ValueError(f"{modelo['arquivo']}: SHA256 mismatch (got {obtido})")
-        if modelo["arquivo"].endswith(".tar.bz2"):
-            with tarfile.open(baixado, "r:bz2") as pacote:
-                pacote.extractall(pasta, filter="data")
-        else:
-            os.replace(baixado, caminhos[0])
+        if obtido != SHA256_MODELO:
+            raise ValueError(f"{ARQUIVO_MODELO}: SHA256 mismatch (got {obtido})")
+        with tarfile.open(baixado, "r:bz2") as pacote:
+            pacote.extractall(pasta, filter="data")
     finally:
         if os.path.exists(baixado):
             os.remove(baixado)
@@ -122,14 +109,13 @@ class ServidorSeparacao:
     def iniciar(self):
         """Download the model if needed and start the worker (CPU)."""
         from .hymt import amarrar_ao_processo_atual
-        nome = self.cfg.modelo_separacao
-        garantir_modelo(nome, log=self.log)
-        self.log(f"Preparing background separation ({nome})...")
+        garantir_modelo(log=self.log)
+        self.log("Preparing background separation...")
         raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         ambiente = dict(os.environ, PYTHONIOENCODING="utf-8",
                         PYTHONPATH=raiz + os.pathsep + os.environ.get("PYTHONPATH", ""))
         self._processo = subprocess.Popen(
-            [sys.executable, "-u", "-m", "tradutor_voz.separacao", nome, PASTA_SEPARACAO,
+            [sys.executable, "-u", "-m", "tradutor_voz.separacao", PASTA_SEPARACAO,
              str(self.cfg.threads_separacao), str(self.cfg.taxa_fundo)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None,   # stderr -> terminal
             cwd=raiz, env=ambiente, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -157,27 +143,22 @@ class ServidorSeparacao:
 
 # ======================= Worker process =======================
 
-def _criar_separador(nome: str, pasta: str, threads: int):
+def _criar_separador(pasta: str, threads: int):
     import sherpa_onnx as so
-    caminhos = [os.path.join(pasta, parte) for parte in MODELOS[nome]["onnx"]]
-    if nome == "spleeter":
-        modelo = so.OfflineSourceSeparationModelConfig(
-            spleeter=so.OfflineSourceSeparationSpleeterModelConfig(
-                vocals=caminhos[0], accompaniment=caminhos[1]),
-            num_threads=threads, provider="cpu")
-    else:
-        modelo = so.OfflineSourceSeparationModelConfig(
-            uvr=so.OfflineSourceSeparationUvrModelConfig(model=caminhos[0]),
-            num_threads=threads, provider="cpu")
+    vocais, acompanhamento = (os.path.join(pasta, parte) for parte in ARQUIVOS_ONNX)
+    modelo = so.OfflineSourceSeparationModelConfig(
+        spleeter=so.OfflineSourceSeparationSpleeterModelConfig(
+            vocals=vocais, accompaniment=acompanhamento),
+        num_threads=threads, provider="cpu")
     return so.OfflineSourceSeparation(so.OfflineSourceSeparationConfig(model=modelo))
 
 
-def _separar(separador, janela, taxa: int, indice_fundo: int):
+def _separar(separador, janela, taxa: int):
     """Engine format (frames, 2) in and out; sherpa wants (channels, frames)."""
     saida = separador.process(sample_rate=taxa, samples=np.ascontiguousarray(janela.T))
     if saida.sample_rate != taxa:
         raise RuntimeError(f"separator returned sample rate {saida.sample_rate}, expected {taxa}")
-    fundo = np.atleast_2d(np.asarray(saida.stems[indice_fundo].data, dtype=np.float32))
+    fundo = np.atleast_2d(np.asarray(saida.stems[INDICE_FUNDO].data, dtype=np.float32))
     if fundo.shape[0] == 1:
         fundo = np.repeat(fundo, 2, axis=0)
     fundo = fundo[:2, :len(janela)].T
@@ -186,7 +167,7 @@ def _separar(separador, janela, taxa: int, indice_fundo: int):
     return np.ascontiguousarray(fundo, dtype=np.float32)
 
 
-def _executar_worker(nome: str, pasta: str, threads: int, taxa: int):
+def _executar_worker(pasta: str, threads: int, taxa: int):
     import faulthandler
     faulthandler.enable()
     entrada = sys.stdin.buffer
@@ -200,9 +181,8 @@ def _executar_worker(nome: str, pasta: str, threads: int, taxa: int):
         canal.flush()
 
     try:
-        separador = _criar_separador(nome, pasta, threads)
-        indice = MODELOS[nome]["indice_fundo"]
-        _separar(separador, np.zeros((taxa, 2), np.float32), taxa, indice)   # warm-up
+        separador = _criar_separador(pasta, threads)
+        _separar(separador, np.zeros((taxa, 2), np.float32), taxa)   # warm-up
     except Exception as erro:
         responder(pronto=False, erro=f"{type(erro).__name__}: {erro}")
         return
@@ -213,8 +193,8 @@ def _executar_worker(nome: str, pasta: str, threads: int, taxa: int):
             janela = ler_quadro(entrada)
         except EOFError:
             return                      # engine closed the pipe
-        escrever_quadro(canal, _separar(separador, janela, taxa, indice))
+        escrever_quadro(canal, _separar(separador, janela, taxa))
 
 
 if __name__ == "__main__":
-    _executar_worker(sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+    _executar_worker(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]))

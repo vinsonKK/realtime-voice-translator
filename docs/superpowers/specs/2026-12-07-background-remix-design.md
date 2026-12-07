@@ -148,3 +148,14 @@ Video player ──► Line 1 (virtual cable)
 
 Ducking, feeding separated vocals to Whisper, delaying the video, GPU
 separation, the HQ_3 model.
+
+## Revision (2026-12-07): Spleeter only
+
+UVR-MDX was removed; Spleeter 2-stems fp16 is the only separation model.
+Measured per 2.5 s window: Spleeter 0.42 s CPU / 0.12 s GPU (365 MiB),
+UVR 1.33 s CPU (8 threads) / 0.32 s GPU (1109 MiB). The full GPU stack peaks at
+3942 / 4096 MiB, so neither fits on the GPU; on the CPU UVR adds ~1 s of
+background delay for a quality gain not worth it. Consequences: no model
+selector in the GUI, no `--separacao` option, `threads_separacao=4`.
+End-to-end (Line 1 → TE24-30): background delay 3.0–3.2 s, vocal-stem
+correlation ≤ 0.07, no falling-behind warnings.

@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import os
 import tarfile
 import types
 
@@ -12,64 +13,57 @@ from tradutor_voz import separacao
 from tradutor_voz.config import Config
 
 
-def _modelo_falso(monkeypatch, nome, conteudo, **campos):
-    entrada = dict(separacao.MODELOS[nome], sha256=hashlib.sha256(conteudo).hexdigest(), **campos)
-    monkeypatch.setitem(separacao.MODELOS, nome, entrada)
+def _pacote_spleeter():
+    pacote = io.BytesIO()
+    with tarfile.open(fileobj=pacote, mode="w:bz2") as tar:
+        for nome in separacao.ARQUIVOS_ONNX:
+            info = tarfile.TarInfo(nome)
+            info.size = 4
+            tar.addfile(info, io.BytesIO(b"onnx"))
+    return pacote.getvalue()
+
+
+def _download_falso(monkeypatch, conteudo, sha256=None):
+    monkeypatch.setattr(separacao, "SHA256_MODELO", sha256 or hashlib.sha256(conteudo).hexdigest())
 
     def baixar(url, destino):
-        assert url == separacao.URL_MODELOS + entrada["arquivo"]
+        assert url == separacao.URL_MODELOS + separacao.ARQUIVO_MODELO
         with open(destino, "wb") as arquivo:
             arquivo.write(conteudo)
 
     monkeypatch.setattr(separacao, "_baixar", baixar)
 
 
-def test_modelo_baixado_e_verificado(monkeypatch, tmp_path):
-    _modelo_falso(monkeypatch, "uvr", b"onnx bytes")
-    caminhos = separacao.garantir_modelo("uvr", str(tmp_path), log=lambda m: None)
-    assert caminhos == [str(tmp_path / "UVR_MDXNET_1_9703.onnx")]
-    assert (tmp_path / "UVR_MDXNET_1_9703.onnx").read_bytes() == b"onnx bytes"
+def test_modelo_e_baixado_verificado_e_extraido(monkeypatch, tmp_path):
+    _download_falso(monkeypatch, _pacote_spleeter())
+    caminhos = separacao.garantir_modelo(str(tmp_path), log=lambda m: None)
+    assert caminhos == [os.path.join(tmp_path, nome) for nome in separacao.ARQUIVOS_ONNX]
+    assert [open(c, "rb").read() for c in caminhos] == [b"onnx", b"onnx"]
+    # the archive is not kept
+    assert not (tmp_path / (separacao.ARQUIVO_MODELO + ".part")).exists()
 
 
 def test_hash_errado_falha_e_nao_deixa_arquivo(monkeypatch, tmp_path):
     # A truncated or tampered download must never be loaded as a model.
-    _modelo_falso(monkeypatch, "uvr", b"onnx bytes")
-
-    def baixar(url, destino):
-        with open(destino, "wb") as arquivo:
-            arquivo.write(b"corrupted")
-
-    monkeypatch.setattr(separacao, "_baixar", baixar)
+    _download_falso(monkeypatch, _pacote_spleeter(), sha256="0" * 64)
     with pytest.raises(ValueError, match="SHA256"):
-        separacao.garantir_modelo("uvr", str(tmp_path), log=lambda m: None)
+        separacao.garantir_modelo(str(tmp_path), log=lambda m: None)
     # exists() per file, not iterdir(): directory listings are cached on SMB temp dirs
-    assert not (tmp_path / "UVR_MDXNET_1_9703.onnx").exists()
-    assert not (tmp_path / "UVR_MDXNET_1_9703.onnx.part").exists()
-
-
-def test_spleeter_e_extraido_do_pacote(monkeypatch, tmp_path):
-    pacote = io.BytesIO()
-    with tarfile.open(fileobj=pacote, mode="w:bz2") as tar:
-        for nome in separacao.MODELOS["spleeter"]["onnx"]:
-            info = tarfile.TarInfo(nome)
-            info.size = 4
-            tar.addfile(info, io.BytesIO(b"onnx"))
-    _modelo_falso(monkeypatch, "spleeter", pacote.getvalue())
-    caminhos = separacao.garantir_modelo("spleeter", str(tmp_path), log=lambda m: None)
-    assert [open(c, "rb").read() for c in caminhos] == [b"onnx", b"onnx"]
-    # the archive is not kept
-    assert not (tmp_path / "sherpa-onnx-spleeter-2stems-fp16.tar.bz2.part").exists()
+    assert not (tmp_path / (separacao.ARQUIVO_MODELO + ".part")).exists()
+    assert not any((tmp_path / nome).exists() for nome in separacao.ARQUIVOS_ONNX)
 
 
 def test_modelo_existente_nao_e_baixado_de_novo(monkeypatch, tmp_path):
-    (tmp_path / "UVR_MDXNET_1_9703.onnx").write_bytes(b"x")
+    for nome in separacao.ARQUIVOS_ONNX:
+        (tmp_path / nome).parent.mkdir(exist_ok=True)
+        (tmp_path / nome).write_bytes(b"x")
 
     def baixar(url, destino):
         raise AssertionError("must not download")
 
     monkeypatch.setattr(separacao, "_baixar", baixar)
-    assert separacao.garantir_modelo("uvr", str(tmp_path), log=lambda m: None) == [
-        str(tmp_path / "UVR_MDXNET_1_9703.onnx")]
+    assert separacao.garantir_modelo(str(tmp_path), log=lambda m: None) == [
+        os.path.join(tmp_path, nome) for nome in separacao.ARQUIVOS_ONNX]
 
 
 def test_quadro_ida_e_volta():
@@ -107,7 +101,7 @@ class SeparadorFalso:
 def test_worker_devolve_o_fundo_no_formato_do_motor():
     separador = SeparadorFalso(44100, extra=7)
     janela = np.zeros((50, 2), np.float32)
-    fundo = separacao._separar(separador, janela, 44100, 1)
+    fundo = separacao._separar(separador, janela, 44100)
     assert separador.entradas[0].shape == (2, 50)               # sherpa wants (channels, frames)
     assert separador.entradas[0].flags["C_CONTIGUOUS"]
     assert fundo.shape == (50, 2) and fundo.dtype == np.float32  # trimmed to the window
@@ -116,7 +110,7 @@ def test_worker_devolve_o_fundo_no_formato_do_motor():
 
 def test_taxa_diferente_na_saida_falha():
     with pytest.raises(RuntimeError, match="sample rate"):
-        separacao._separar(SeparadorFalso(16000), np.zeros((10, 2), np.float32), 44100, 1)
+        separacao._separar(SeparadorFalso(16000), np.zeros((10, 2), np.float32), 44100)
 
 
 def test_servidor_envia_janela_e_le_o_fundo():

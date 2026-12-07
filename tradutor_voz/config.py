@@ -34,14 +34,11 @@ class Config:
 
     # ---------------- Background remix ----------------
     remixar_fundo: bool = False                # PC audio only; video must play on another device (e.g. Line 1)
-    modelo_separacao: str = "uvr"              # "uvr" (UVR-MDX, quality) | "spleeter" (fast)
     volume_fundo: float = 0.8                  # background volume, 0..1 (applies live)
-    taxa_fundo: int = 44100                    # separation models work at 44.1 kHz stereo
+    taxa_fundo: int = 44100                    # Spleeter works at 44.1 kHz stereo
     bloco_separacao_seg: float = 2.0           # background delay ~ block + overlap + processing
     sobreposicao_separacao_seg: float = 0.5    # crossfade between separated blocks
-    # UVR costs a fixed ~1.9 s per window on 4 threads (too close to the 2 s block),
-    # ~1.25 s on 8 threads
-    threads_separacao: int = field(default_factory=lambda: min(8, os.cpu_count() or 4))
+    threads_separacao: int = 4                 # Spleeter: ~0.4 s per window; 8 threads barely help
 
     # ---------------- Reconhecimento de fala (Whisper) ----------------
     usar_gpu: bool = True                      # False = simula um PC sem NVIDIA

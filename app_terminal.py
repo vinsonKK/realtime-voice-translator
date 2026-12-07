@@ -92,14 +92,12 @@ def main():
     parser.add_argument("--remixar", action="store_true",
                         help="remove the original voice and play the background with the "
                              "translation (computer audio; video on another device, e.g. Line 1)")
-    parser.add_argument("--separacao", choices=["uvr", "spleeter"], default="uvr",
-                        help="background separation model: uvr (quality) or spleeter (fast)")
     args = parser.parse_args()
 
     from tradutor_voz import captura as cap
 
     cfg = Config(falar_traducao=not args.sem_voz, usar_gpu=not args.sem_gpu,
-                 remixar_fundo=args.remixar, modelo_separacao=args.separacao)
+                 remixar_fundo=args.remixar)
 
     print("=" * 55)
     print(f"   🌎 REAL-TIME VOICE TRANSLATOR - v{__version__}")
@@ -155,7 +153,7 @@ def main():
     print(f"🎧 Translation on: {saida_traducao or 'Windows default'}")
     print(f"🗣️  Translating to: {nome_idioma(cfg.idioma_destino)}\n")
     if cfg.remixar_fundo:
-        print(f"🎚️  Background remix: on ({cfg.modelo_separacao})\n")
+        print("🎚️  Background remix: on\n")
 
     pipeline = Pipeline(cfg, ao_evento=mostrar_evento)
     pipeline.carregar()
