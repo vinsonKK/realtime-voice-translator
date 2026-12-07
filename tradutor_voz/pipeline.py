@@ -35,6 +35,9 @@ from .segmentacao import Segmentador, volume_rms
 from .texto import (IDIOMAS_SEM_ESPACO, dividir_frases, eh_alucinacao, nomes_parecidos,
                     termina_frase)
 
+ERRO_MESMO_DISPOSITIVO = ("Remix needs the video on a different device "
+                          "(e.g. Line 1) than the headphones.")
+
 
 class Pipeline:
     def __init__(self, cfg: Config = None, ao_evento=None,
@@ -93,13 +96,13 @@ class Pipeline:
         return any(t.is_alive() for t in self._threads)
 
     def iniciar(self, fonte: str, dispositivo, saida_traducao=None,
-                reprodutor=None, captura=None, limiar=None):
+                reprodutor=None, captura=None, limiar=None, remixador=None):
         """Começa a traduzir.
 
         fonte: "pc" (dispositivo = nome da saída capturada) ou
                "microfone" (dispositivo = índice do microfone).
         saida_traducao: nome da saída onde a voz toca (None = padrão do Windows).
-        reprodutor/captura/limiar: opcionais, para testes.
+        reprodutor/captura/limiar/remixador: opcionais, para testes.
         """
         if self.rodando:
             return
@@ -111,6 +114,13 @@ class Pipeline:
             self._esvaziar(fila)
 
         cfg = self.cfg
+        remixar = cfg.remixar_fundo
+        if remixar and fonte != "pc":
+            self._status("⚠️ Background remix only works with computer audio; remix off.")
+            remixar = False
+        if remixar and nomes_parecidos(dispositivo, saida_traducao or cap.nome_saida_padrao()):
+            raise ValueError(ERRO_MESMO_DISPOSITIVO)   # the background would loop back in
+
         if captura is None:
             if fonte == "pc":
                 nome_saida = saida_traducao or cap.nome_saida_padrao()
@@ -133,7 +143,7 @@ class Pipeline:
 
         if reprodutor is None:
             from .voz import Reprodutor
-            reprodutor = Reprodutor(saida_traducao)
+            reprodutor = Reprodutor(saida_traducao, taxa=cfg.taxa_fundo)
         self.reprodutor = reprodutor
         self.reprodutor.abrir()
 
@@ -145,6 +155,13 @@ class Pipeline:
             threading.Thread(target=self._laco_trabalho, name="trabalho", daemon=True),
             threading.Thread(target=self._laco_fala, name="fala", daemon=True),
         ]
+        if remixar:
+            if remixador is None:
+                from .remix import Remixador
+                remixador = Remixador(cfg, self.reprodutor, self._status, self._parar, dispositivo)
+            if remixador.iniciar():     # synchronous: its status shows while "Starting"
+                self._threads.append(threading.Thread(target=remixador.executar,
+                                                      name="remix", daemon=True))
         # Avisa ANTES de ligar as threads, para "iniciado" ser sempre o 1º evento
         self._emitir("iniciado", eco=self._bloquear_eco)
         for t in self._threads:

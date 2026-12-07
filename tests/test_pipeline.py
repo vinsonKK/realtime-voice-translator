@@ -9,8 +9,9 @@ import time
 import numpy as np
 import pytest
 
+from tradutor_voz import captura as cap_mod
 from tradutor_voz.config import Config
-from tradutor_voz.pipeline import Pipeline
+from tradutor_voz.pipeline import ERRO_MESMO_DISPOSITIVO, Pipeline
 
 
 class TranscritorFalso:
@@ -198,3 +199,76 @@ def test_protecao_contra_eco_silencia_durante_a_fala(eco):
     pipeline._receber_bloco(np.full(cfg.tamanho_bloco, 0.5, np.float32))
     recebido = pipeline.fila_blocos.get_nowait()
     assert bool(recebido.max() == 0.0) is eco
+
+
+class RemixadorFalso:
+    def __init__(self, pronto=True):
+        self.pronto, self.executou = pronto, threading.Event()
+
+    def iniciar(self):
+        return self.pronto
+
+    def executar(self):
+        self.executou.set()
+
+
+def _pipeline_remix(**cfg):
+    eventos = []
+    cfg = Config(aviso_sem_som_seg=999, remixar_fundo=True, **cfg)
+    pipeline = Pipeline(cfg, lambda t, d: eventos.append((t, d)),
+                        transcritor=TranscritorFalso([]), tradutor=TradutorFalso(), voz=VozFalsa())
+    return pipeline, eventos
+
+
+def _iniciar(pipeline, fonte, dispositivo, saida, remixador):
+    pipeline.iniciar(fonte, dispositivo, saida, reprodutor=ReprodutorFalso(),
+                     captura=lambda: pipeline._parar.wait(), limiar=0.01, remixador=remixador)
+
+
+def test_remix_no_mesmo_dispositivo_e_recusado():
+    # The background would be recaptured and replayed in an endless loop.
+    pipeline, eventos = _pipeline_remix()
+    with pytest.raises(ValueError, match="different device"):
+        _iniciar(pipeline, "pc", "Speakers (Realtek)", "Speakers (Realtek)", RemixadorFalso())
+    assert ERRO_MESMO_DISPOSITIVO.startswith("Remix needs")
+    assert not pipeline.rodando and "iniciado" not in tipos(eventos)
+
+
+def test_remix_compara_com_a_saida_padrao_do_windows(monkeypatch):
+    monkeypatch.setattr(cap_mod, "nome_saida_padrao", lambda: "Line 1 (Virtual Audio Cable)")
+    pipeline, _ = _pipeline_remix()
+    with pytest.raises(ValueError):
+        _iniciar(pipeline, "pc", "Line 1 (Virtual Audio Cable)", None, RemixadorFalso())
+
+
+def test_remix_roda_em_paralelo_com_a_traducao():
+    pipeline, eventos = _pipeline_remix()
+    remixador = RemixadorFalso()
+    _iniciar(pipeline, "pc", "Line 1 (Virtual Audio Cable)", "Headphones", remixador)
+    try:
+        assert remixador.executou.wait(2)
+        assert "remix" in [t.name for t in pipeline._threads]
+        assert tipos(eventos)[0] == "iniciado"
+    finally:
+        pipeline.parar()
+
+
+def test_remix_que_nao_inicia_deixa_a_traducao_rodando():
+    pipeline, eventos = _pipeline_remix()
+    _iniciar(pipeline, "pc", "Line 1 (Virtual Audio Cable)", "Headphones", RemixadorFalso(False))
+    try:
+        assert pipeline.rodando and "remix" not in [t.name for t in pipeline._threads]
+    finally:
+        pipeline.parar()
+
+
+def test_remix_com_microfone_e_ignorado_com_aviso():
+    pipeline, eventos = _pipeline_remix()
+    remixador = RemixadorFalso()
+    _iniciar(pipeline, "microfone", 0, None, remixador)
+    try:
+        avisos = [d["mensagem"] for t, d in eventos if t == "aviso"]
+        assert any("computer audio" in m for m in avisos)
+        assert not remixador.executou.wait(0.3)
+    finally:
+        pipeline.parar()
