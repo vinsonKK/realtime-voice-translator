@@ -96,3 +96,39 @@ def test_propvariant_da_soundcard_recebe_o_tamanho_real(monkeypatch):
     mf._PropVariant()
 
     assert alocados == [24]
+
+
+def test_captura_estereo_mantem_os_dois_canais(monkeypatch):
+    # The background remix needs real stereo at 44.1 kHz, not the 16 kHz mono
+    # mix the recognizer uses.
+    pedidos = []
+    estereo = np.stack([np.full(441, 0.2), np.full(441, 0.4)], axis=1).astype(np.float32)
+
+    class Gravador:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def record(self, numframes):
+            return estereo
+
+    class Microfone:
+        def recorder(self, samplerate, channels, blocksize):
+            pedidos.append((samplerate, channels, blocksize))
+            return Gravador()
+
+    monkeypatch.setattr(captura, "_carregar_soundcard", lambda: types.SimpleNamespace(
+        get_microphone=lambda id, include_loopback: Microfone()))
+    monkeypatch.setattr(captura, "_inicializar_com_na_thread", lambda: None)
+    parar, recebidos = threading.Event(), []
+
+    def ao_bloco(bloco):
+        recebidos.append(bloco)
+        parar.set()
+
+    captura.capturar_audio_pc_estereo("Line 1", 44100, 441, ao_bloco, parar)
+    assert pedidos == [(44100, 2, 441)]
+    assert recebidos[0].shape == (441, 2) and recebidos[0].dtype == np.float32
+    assert np.allclose(recebidos[0][:, 1], 0.4)

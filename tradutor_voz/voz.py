@@ -9,6 +9,8 @@ import threading
 import time
 import wave
 
+import numpy as np
+
 from . import zipvoice
 from .config import Config
 
@@ -166,17 +168,21 @@ class Voz:
 class Reprodutor:
     """Toca arquivos de áudio numa saída de som escolhida (via pygame)."""
 
-    def __init__(self, nome_saida=None):
+    def __init__(self, nome_saida=None, taxa=44100):
         self.nome_saida = nome_saida   # None = padrão do Windows
+        self.taxa = taxa               # mixer rate; background blocks arrive at this rate
+        self._canal_fundo = None
 
     def abrir(self):
         import pygame
         if pygame.mixer.get_init():
             pygame.mixer.quit()
+        formato = dict(frequency=self.taxa, size=-16, channels=2)
         if self.nome_saida:
-            pygame.mixer.init(devicename=self.nome_saida)
+            pygame.mixer.init(devicename=self.nome_saida, **formato)
         else:
-            pygame.mixer.init()
+            pygame.mixer.init(**formato)
+        self._canal_fundo = None
 
     def tocar(self, caminho: str, parar: threading.Event):
         """Toca até o fim (ou até 'parar' ser sinalizado)."""
@@ -189,6 +195,25 @@ class Reprodutor:
                 break
             time.sleep(0.03)
         pygame.mixer.music.unload()
+
+    def enfileirar_fundo(self, bloco, volume, parar: threading.Event):
+        """Play a (frames, 2) float32 background block right after the current one,
+        on a channel of its own (the voice keeps using pygame.mixer.music).
+        Waits while a block is already queued, so playback paces the caller;
+        volume() is re-read meanwhile so the slider applies live."""
+        import pygame
+        if self._canal_fundo is None:
+            pygame.mixer.set_reserved(1)
+            self._canal_fundo = pygame.mixer.Channel(0)
+        pcm = (np.clip(bloco, -1, 1) * 32767).astype(np.int16)
+        som = pygame.sndarray.make_sound(np.ascontiguousarray(pcm))
+        while self._canal_fundo.get_queue() is not None:
+            if parar.is_set():
+                return
+            self._canal_fundo.set_volume(volume())
+            time.sleep(0.02)
+        self._canal_fundo.set_volume(volume())
+        self._canal_fundo.queue(som)
 
     def fechar(self):
         import pygame

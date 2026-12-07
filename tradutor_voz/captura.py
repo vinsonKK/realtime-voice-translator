@@ -139,6 +139,22 @@ def capturar_audio_pc(nome_saida: str, cfg: Config, ao_bloco, parar: threading.E
             ao_bloco(dados.astype(np.float32))
 
 
+
+def capturar_audio_pc_estereo(nome_saida: str, taxa: int, tamanho_bloco: int, ao_bloco,
+                              parar: threading.Event):
+    """Like capturar_audio_pc, but keeps stereo at 'taxa' (for the background remix)."""
+    sc = _carregar_soundcard()       # library first...
+    _inicializar_com_na_thread()     # ...then COM on this thread (order matters)
+
+    warnings.filterwarnings("ignore", message=".*discontinuity.*")
+    loopback = sc.get_microphone(id=str(nome_saida), include_loopback=True)
+    with loopback.recorder(samplerate=taxa, channels=2, blocksize=tamanho_bloco) as gravador:
+        while not parar.is_set():
+            dados = gravador.record(numframes=tamanho_bloco)
+            if dados.ndim == 1:
+                dados = np.repeat(dados[:, None], 2, axis=1)
+            ao_bloco(dados[:, :2].astype(np.float32))
+
 # ---------------- Saídas para tocar a tradução ----------------
 
 def listar_saidas_reproducao():
