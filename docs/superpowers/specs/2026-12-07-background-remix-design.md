@@ -42,7 +42,8 @@ Chinese voice, instead of the Chinese voice alone.
   **UVR-MDX (quality) / Spleeter (fast)**, slider **Background volume**
   (0–100 %). All three persist in QSettings. Checkbox and model apply on the
   next Start; the slider applies live.
-- Terminal: `--remix` and `--separation uvr|spleeter`.
+- Terminal: `--remixar` and `--separacao uvr|spleeter` (matching the existing
+  Portuguese option names).
 
 ## Architecture
 
@@ -80,8 +81,9 @@ Video player ──► Line 1 (virtual cable)
    - `ServidorSeparacao`: starts `python -m tradutor_voz.separacao` (cwd and
      PYTHONPATH like the ZipVoice worker), ties it to the Job Object
      (`hymt.amarrar_ao_processo_atual`), waits for `{"pronto": true}`.
-     `separar(janela) -> fundo` writes a header line (JSON: frames) followed by
-     raw float32 bytes on stdin and reads the same framing back from stdout.
+     `separar(janela) -> fundo` writes `<uint32 frames>` + raw float32 bytes on
+     stdin and reads the same framing back from stdout (the only JSON line is
+     the startup reply).
    - Worker `_executar_worker(modelo, pasta, threads)`: builds the sherpa
      separator with `provider="cpu"`, warms up, loops: read window → `process`
      → write `stems[indice_fundo]` (contiguous float32, 44.1 kHz stereo).
@@ -91,8 +93,9 @@ Video player ──► Line 1 (virtual cable)
    unchanged.
 3. `tradutor_voz/pipeline.py`: when `cfg.remixar_fundo` and source is `pc`,
    start a remix thread: capture stereo → `Sobreposicao` → worker →
-   `reprodutor.enfileirar_fundo(bloco)`. The worker is started inside the
-   remix thread (first use downloads ~30–35 MB), so Start is not blocked;
+   `reprodutor.enfileirar_fundo(bloco)`. The worker is started synchronously
+   in `iniciar()` before `iniciado` (first use downloads ~30–35 MB), because a
+   status emitted after `iniciado` would stay stuck in the GUI state label;
    status "Preparing background separation (<model>)..." is emitted. When
    remix is on, the same-device echo mode (`_bloquear_eco`) never applies,
    because that case is refused. Backlog bounded: if more than 2
@@ -106,7 +109,8 @@ Video player ──► Line 1 (virtual cable)
    playback through `pygame.mixer.music` is unchanged.
 5. `tradutor_voz/config.py`: `remixar_fundo=False`, `modelo_separacao="uvr"`,
    `volume_fundo=0.8`, `bloco_separacao_seg=2.0`,
-   `sobreposicao_separacao_seg=0.5`, `threads_separacao=4`,
+   `sobreposicao_separacao_seg=0.5`, `threads_separacao=min(8, cpu_count)`
+   (UVR costs a fixed ~1.9 s per window on 4 threads, ~1.25 s on 8),
    `taxa_fundo=44100`.
 6. `app_gui.py` / `app_terminal.py`: controls above; `pipeline.carregado`
    behaviour unchanged.

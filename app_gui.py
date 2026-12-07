@@ -19,7 +19,8 @@ from PySide6.QtCore import QObject, QPoint, QRectF, QSettings, Qt, QTimer, Signa
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton,
-                               QSizePolicy, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
+                               QSizePolicy, QSlider, QTextBrowser, QToolButton, QVBoxLayout,
+                               QWidget)
 
 from tradutor_voz import __version__
 from tradutor_voz.config import Config
@@ -80,6 +81,9 @@ QTextBrowser {{ background: {SUPERFICIE}; border: 1px solid {BORDA}; border-radi
 ALERTA_ECO = ("The translation plays on the same device being captured, so capture pauses "
               "while it speaks. To avoid missing anything, send the meeting to another "
               "sound output.")
+ALERTA_REMIX = ("Remix needs the video on a different device than the translation: "
+                "play the video on Line 1 (Virtual Audio Cable) and the translation "
+                "on your headphones.")
 
 # Event type -> label printed to the terminal
 ROTULOS_TERMINAL = {"status": "status", "aviso": "warning", "erro": "error",
@@ -259,6 +263,10 @@ class JanelaPrincipal(QMainWindow):
         self.configuracoes = QSettings("TradutorVoz", "TradutorVoz")
         self.cfg.falar_traducao = self.configuracoes.value("falar", True, type=bool)
         self.cfg.voz_zipvoice = self.configuracoes.value("voz", self.cfg.voz_zipvoice)
+        self.cfg.remixar_fundo = self.configuracoes.value("remix", False, type=bool)
+        self.cfg.modelo_separacao = self.configuracoes.value("separacao", self.cfg.modelo_separacao)
+        self.cfg.volume_fundo = self.configuracoes.value(
+            "volume_fundo", round(self.cfg.volume_fundo * 100), type=int) / 100
 
         self.ponte = Ponte()
         self.ponte.evento.connect(self._ao_evento)
@@ -346,12 +354,34 @@ class JanelaPrincipal(QMainWindow):
         opcoes.addStretch()
         grade.addLayout(opcoes, 4, 0, 1, 3)
 
+        fundo = QHBoxLayout()
+        self.check_remix = QCheckBox("Remix background")
+        self.check_remix.setChecked(self.cfg.remixar_fundo)
+        self.check_remix.setToolTip(
+            "Removes the original voice and plays the background with the translation "
+            "(about 3-4 s behind the picture). Play the video on another device, e.g. "
+            "Line 1 (Virtual Audio Cable). Applies at the next Start.")
+        self.combo_separacao = QComboBox()
+        self.combo_separacao.addItem("UVR-MDX (quality)", "uvr")
+        self.combo_separacao.addItem("Spleeter (fast)", "spleeter")
+        self.combo_separacao.setCurrentIndex(
+            max(0, self.combo_separacao.findData(self.cfg.modelo_separacao)))
+        self.combo_separacao.setToolTip("Separation model (CPU). Applies at the next Start.")
+        self.slider_fundo = QSlider(Qt.Horizontal, minimum=0, maximum=100)
+        self.slider_fundo.setValue(round(self.cfg.volume_fundo * 100))
+        self.slider_fundo.setToolTip("Background volume")
+        fundo.addWidget(self.check_remix)
+        fundo.addWidget(self.combo_separacao)
+        fundo.addWidget(self.slider_fundo, 1)
+        grade.addWidget(QLabel("Background", objectName="rotulo"), 5, 0)
+        grade.addLayout(fundo, 5, 1, 1, 2)
+
         self.alerta = QLabel(objectName="alerta", wordWrap=True)
         self.alerta.hide()
-        grade.addWidget(self.alerta, 5, 0, 1, 3)
+        grade.addWidget(self.alerta, 6, 0, 1, 3)
 
         self.medidor = MedidorSinal()
-        grade.addWidget(self.medidor, 6, 0, 1, 3)
+        grade.addWidget(self.medidor, 7, 0, 1, 3)
         layout.addWidget(painel)
 
         self.botao = QPushButton(objectName="principal")
@@ -373,6 +403,9 @@ class JanelaPrincipal(QMainWindow):
         self.combo_voz.currentIndexChanged.connect(self._ao_mudar_voz)
         self.check_falar.toggled.connect(self._ao_mudar_falar)
         self.check_legendas.toggled.connect(self._ao_mudar_legendas)
+        self.check_remix.toggled.connect(self._ao_mudar_remix)
+        self.combo_separacao.currentIndexChanged.connect(self._ao_mudar_separacao)
+        self.slider_fundo.valueChanged.connect(self._ao_mudar_volume_fundo)
         self.botao.clicked.connect(self._iniciar_ou_parar)
 
         self._mostrar_vazio()
@@ -436,11 +469,12 @@ class JanelaPrincipal(QMainWindow):
         self._verificar_eco()
 
     def _verificar_eco(self):
-        if self.combo_fonte.currentData() != "pc" or not self.check_falar.isChecked():
+        remix = self.check_remix.isChecked()
+        if self.combo_fonte.currentData() != "pc" or not (self.check_falar.isChecked() or remix):
             self.alerta.hide()
             return
         captura = self.combo_captura.currentData() or ""
-        saida = self.combo_saida.currentData()
+        saida = self.combo_saida.currentData() if self.check_falar.isChecked() else None
         if saida is None:
             try:
                 from tradutor_voz import captura as cap
@@ -448,7 +482,7 @@ class JanelaPrincipal(QMainWindow):
             except Exception:
                 saida = ""
         if nomes_parecidos(captura, saida):
-            self._alertar(ALERTA_ECO)
+            self._alertar(ALERTA_REMIX if remix else ALERTA_ECO)
         else:
             self.alerta.hide()
 
@@ -501,6 +535,26 @@ class JanelaPrincipal(QMainWindow):
             self.legenda.show()
         else:
             self.legenda.hide()
+
+    def _ao_mudar_remix(self, ligado: bool):
+        self.cfg.remixar_fundo = ligado
+        if self.motor is not None:
+            self.motor.definir("remixar_fundo", ligado)   # next Start
+        self.configuracoes.setValue("remix", ligado)
+        self._verificar_eco()
+
+    def _ao_mudar_separacao(self):
+        nome = self.combo_separacao.currentData()
+        self.cfg.modelo_separacao = nome
+        if self.motor is not None:
+            self.motor.definir("modelo_separacao", nome)  # next Start
+        self.configuracoes.setValue("separacao", nome)
+
+    def _ao_mudar_volume_fundo(self, valor: int):
+        self.cfg.volume_fundo = valor / 100
+        if self.motor is not None:
+            self.motor.definir("volume_fundo", valor / 100)   # live, even while running
+        self.configuracoes.setValue("volume_fundo", valor)
 
     # ---------- iniciar / parar ----------
 
@@ -640,7 +694,7 @@ class JanelaPrincipal(QMainWindow):
             self._adicionar_nota(d["mensagem"].lstrip("⚠️⏸️ "))
         elif tipo == "som":
             # o som chegou: some com avisos antigos, menos o de eco (que continua valendo)
-            if self.alerta.text() != ALERTA_ECO:
+            if self.alerta.text() not in (ALERTA_ECO, ALERTA_REMIX):
                 self.alerta.hide()
         elif tipo == "original":
             self._ultimo_original = d["texto"]
